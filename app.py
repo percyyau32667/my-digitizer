@@ -145,8 +145,11 @@ with st.sidebar:
             st.session_state.canvas_key += 1
             st.rerun()
 
-    st.header("Zoom")
-    zoom = st.slider("Image zoom", 0.5, 2.0, 1.0, 0.1)
+    st.header("Zoom & Pan")
+    zoom = st.slider("Zoom level", 0.5, 5.0, 1.0, 0.01)
+    pan_x = st.slider("Pan X", 0.0, 1.0, 0.0, 0.01)
+    pan_y = st.slider("Pan Y", 0.0, 1.0, 0.0, 0.01)
+
 # ---------- Main ----------
 if st.session_state.img is None:
     st.info("Upload an image to start")
@@ -181,68 +184,86 @@ if st.session_state.mode == "calibrate":
 else:
     st.success(f"Digitizing — **{st.session_state.current}**")
 
-# Resize image for display if needed (keep aspect ratio)
-max_width = 1200
-max_height = 800
+# Original image size
 img_w, img_h = st.session_state.img.size
-scale = min(max_width / img_w, max_height / img_h, 1.0) * zoom
-disp_w = int(img_w * scale)
-disp_h = int(img_h * scale)
 
-display_img = st.session_state.img.copy().resize((disp_w, disp_h))
+# Base display size
+base_w, base_h = 1000, 700
+
+# Calculate the visible region based on zoom and pan
+view_w = img_w / zoom
+view_h = img_h / zoom
+
+# Pan offsets (0 to 1)
+offset_x = pan_x * (img_w - view_w)
+offset_y = pan_y * (img_h - view_h)
+
+# Crop the image to the zoomed region
+left = int(offset_x)
+top = int(offset_y)
+right = int(offset_x + view_w)
+bottom = int(offset_y + view_h)
+
+cropped = st.session_state.img.crop((left, top, right, bottom))
+display_img = cropped.resize((base_w, base_h))
+
+# Scale factor from original image → display
+scale_x = base_w / view_w
+scale_y = base_h / view_h
+
+# Draw points (convert original pixel coords into the cropped view)
 draw = ImageDraw.Draw(display_img)
 
-# Scale calibration points
-def scale_pt(pt):
-    if pt is None:
-        return None
-    return (pt[0] * scale, pt[1] * scale)
+def to_display(px, py):
+    # Convert original image coordinates into the current zoomed view
+    dx = (px - offset_x) * scale_x
+    dy = (py - offset_y) * scale_y
+    return dx, dy
 
-# Draw calibration points (scaled)
+# Calibration points
 if st.session_state.cal["origin"]:
-    ox, oy = scale_pt(st.session_state.cal["origin"])
-    draw.ellipse((ox-7, oy-7, ox+7, oy+7), fill="lime")
+    dx, dy = to_display(*st.session_state.cal["origin"])
+    if 0 <= dx <= base_w and 0 <= dy <= base_h:
+        draw.ellipse((dx-7, dy-7, dx+7, dy+7), fill="lime")
 if st.session_state.cal["xpt"]:
-    xx, xy = scale_pt(st.session_state.cal["xpt"])
-    draw.ellipse((xx-7, xy-7, xx+7, xy+7), fill="cyan")
+    dx, dy = to_display(*st.session_state.cal["xpt"])
+    if 0 <= dx <= base_w and 0 <= dy <= base_h:
+        draw.ellipse((dx-7, dy-7, dx+7, dy+7), fill="cyan")
 if st.session_state.cal["ypt"]:
-    yx, yy = scale_pt(st.session_state.cal["ypt"])
-    draw.ellipse((yx-7, yy-7, yx+7, yy+7), fill="magenta")
+    dx, dy = to_display(*st.session_state.cal["ypt"])
+    if 0 <= dx <= base_w and 0 <= dy <= base_h:
+        draw.ellipse((dx-7, dy-7, dx+7, dy+7), fill="magenta")
 
-# Draw data points (scaled)
+# Data points
 for name, pts in st.session_state.datasets.items():
     color = st.session_state.colors.get(name, "#ff0000")
     for p in pts:
-        px, py = p[0] * scale, p[1] * scale
-        draw.ellipse((px-5, py-5, px+5, py+5), fill=color)
+        dx, dy = to_display(p[0], p[1])
+        if 0 <= dx <= base_w and 0 <= dy <= base_h:
+            draw.ellipse((dx-5, dy-5, dx+5, dy+5), fill=color)
 
-# Canvas using the resized image
+    # Canvas using the resized image
 canvas = st_canvas(
-    fill_color="rgba(0,0,0,0)",
-    stroke_width=1,
-    stroke_color="#ff0000",
-    background_image=display_img,
-    update_streamlit=True,
-    height=disp_h,
-    width=disp_w,
-    drawing_mode="point",
-    point_display_radius=3,
-    key=f"c_{st.session_state.canvas_key}",
-)
+        fill_color="rgba(0,0,0,0)",
+        stroke_width=1,
+        stroke_color="#ff0000",
+        background_image=display_img,
+        update_streamlit=True,
+        height=base_h,
+        width=base_w,
+        drawing_mode="point",
+        point_display_radius=3,
+        key=f"c_{st.session_state.canvas_key}",
+    )
 
 # Process click — only accept a fresh single click
 if canvas.json_data and canvas.json_data.get("objects"):
     objects = canvas.json_data["objects"]
-    
-    # Only process if the canvas has exactly 1 object (a brand-new click)
     if len(objects) == 1:
         last = objects[0]
-        px = last["left"]
-        py = last["top"]
-
-        # Convert canvas coordinates back to original image size
-        orig_px = px / scale
-        orig_py = py / scale
+        # Canvas coordinates → original image coordinates
+        orig_px = offset_x + (last["left"] / scale_x)
+        orig_py = offset_y + (last["top"] / scale_y)
 
         if st.session_state.mode == "calibrate":
             if st.session_state.step == 0:
