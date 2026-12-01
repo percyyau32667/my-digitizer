@@ -1,269 +1,339 @@
 import streamlit as st
 import numpy as np
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageDraw
 from streamlit_drawable_canvas import st_canvas
-import io
 import colorsys
 
-st.set_page_config(page_title="Plot Digitizer", layout="wide")
-st.title("📈 NE111 Plot Digitizer")
+st.set_page_config(page_title="NE111 Plot Digitizer", layout="wide")
+st.title("NE111 Plot Digitizer")
 
-# ----------------------------
-# Session State Initialization
-# ----------------------------
+# ---------- Session State ----------
 if "datasets" not in st.session_state:
-    st.session_state.datasets = {}          # {name: {"points": [(x,y), ...], "color": "#hex"}}
-if "current_dataset" not in st.session_state:
-    st.session_state.current_dataset = None
-if "calibration" not in st.session_state:
-    st.session_state.calibration = {
-        "origin": None,      # (px, py)
-        "x_point": None,     # (px, py)
-        "y_point": None,     # (px, py)
-        "x_value": 1.0,
-        "y_value": 1.0,
-        "x_log": False,
-        "y_log": False,
+    st.session_state.datasets = {}          # name -> list of (px, py, x, y)
+if "colors" not in st.session_state:
+    st.session_state.colors = {}
+if "current" not in st.session_state:
+    st.session_state.current = None
+if "cal" not in st.session_state:
+    st.session_state.cal = {
+        "origin": None, "xpt": None, "ypt": None,
+        "xval": 1.0, "yval": 1.0,
+        "xlog": False, "ylog": False
     }
 if "mode" not in st.session_state:
-    st.session_state.mode = "calibrate"     # "calibrate" or "digitize"
-if "cal_step" not in st.session_state:
-    st.session_state.cal_step = 0           # 0=origin, 1=x, 2=y
+    st.session_state.mode = "calibrate"
+if "step" not in st.session_state:
+    st.session_state.step = 0
+if "xlab" not in st.session_state:
+    st.session_state.xlab = "x"
+if "ylab" not in st.session_state:
+    st.session_state.ylab = "y"
+if "img" not in st.session_state:
+    st.session_state.img = None
+if "canvas_key" not in st.session_state:
+    st.session_state.canvas_key = 0
 
-# ----------------------------
-# Helper functions
-# ----------------------------
-def get_next_color(index):
-    """Generate distinct colors for datasets"""
-    hue = (index * 0.618033988749895) % 1.0
-    r, g, b = colorsys.hsv_to_rgb(hue, 0.85, 0.95)
+def next_color(i):
+    h = (i * 0.618) % 1
+    r, g, b = colorsys.hsv_to_rgb(h, 0.85, 0.95)
     return f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
 
-def pixel_to_data(px, py, calib, img_height):
-    """Convert pixel coordinates to data coordinates (handles linear + log)"""
-    ox, oy = calib["origin"]
-    xx, xy = calib["x_point"]
-    yx, yy = calib["y_point"]
-
-    # Vector from origin to x-point and y-point
+def to_data(px, py):
+    c = st.session_state.cal
+    if not (c["origin"] and c["xpt"] and c["ypt"]):
+        return None, None
+    ox, oy = c["origin"]
+    xx, xy = c["xpt"]
+    yx, yy = c["ypt"]
     dx = xx - ox
-    dy = xy - oy
-    # For y we usually go upward on image (so negative pixel y)
-    # But we keep it general
+    dy = yy - oy
+    if abs(dx) < 5 or abs(dy) < 5:
+        return None, None
+    rx = (px - ox) / dx
+    ry = (py - oy) / dy
+    x = c["xval"] * rx
+    y = c["yval"] * ry
+    if c["xlog"]:
+        x = 10 ** x
+    if c["ylog"]:
+        y = 10 ** y
+    return x, y
 
-    # Project the clicked point onto the axes
-    # Simple orthogonal assumption (good enough for most plots)
-    rel_x = (px - ox) / dx if abs(dx) > 1e-6 else 0
-    rel_y = (oy - py) / (oy - yy) if abs(oy - yy) > 1e-6 else 0   # image y is inverted
-
-    x_val = calib["x_value"] * rel_x
-    y_val = calib["y_value"] * rel_y
-
-    if calib["x_log"]:
-        x_val = 10 ** x_val if x_val > 0 else np.nan
-    if calib["y_log"]:
-        y_val = 10 ** y_val if y_val > 0 else np.nan
-
-    return x_val, y_val
-
-def create_csv():
-    """Create the exact CSV format required by the handout"""
+def make_csv():
     if not st.session_state.datasets:
         return None
-
     names = list(st.session_state.datasets.keys())
-    max_points = max(len(d["points"]) for d in st.session_state.datasets.values())
-
-    # First row: dataset names
-    header1 = []
-    for name in names:
-        header1.extend([name, ""])
-    header1 = header1[:-1]  # remove last empty
-
-    # Second row: x-label y-label repeated
-    x_label = st.session_state.get("x_label", "x")
-    y_label = st.session_state.get("y_label", "y")
-    header2 = []
+    maxlen = max((len(pts) for pts in st.session_state.datasets.values()), default=0)
+    if maxlen == 0:
+        return None
+    row1 = []
+    for n in names:
+        row1 += [n, ""]
+    row1 = row1[:-1]
+    row2 = []
     for _ in names:
-        header2.extend([x_label, y_label])
-
-    # Data rows
-    rows = []
-    for i in range(max_points):
+        row2 += [st.session_state.xlab, st.session_state.ylab]
+    lines = [",".join(row1), ",".join(row2)]
+    for i in range(maxlen):
         row = []
-        for name in names:
-            pts = st.session_state.datasets[name]["points"]
+        for n in names:
+            pts = st.session_state.datasets[n]
             if i < len(pts):
-                row.extend([pts[i][0], pts[i][1]])
+                row += [f"{pts[i][2]:.6g}", f"{pts[i][3]:.6g}"]
             else:
-                row.extend(["", ""])
-        rows.append(row)
+                row += ["", ""]
+        lines.append(",".join(row))
+    return "\n".join(lines)
 
-    # Build dataframe-like structure
-    df = pd.DataFrame(rows)
-    # We will write it manually to match the required format exactly
-    output = io.StringIO()
-    output.write(",".join(str(h) for h in header1) + "\n")
-    output.write(",".join(str(h) for h in header2) + "\n")
-    for row in rows:
-        output.write(",".join("" if v == "" else f"{v:.6g}" for v in row) + "\n")
-    return output.getvalue()
-
-# ----------------------------
-# Sidebar Controls
-# ----------------------------
+# ---------- Sidebar ----------
 with st.sidebar:
-    st.header("1. Upload Image")
-    uploaded_file = st.file_uploader(
-        "Choose an image",
-        type=["png", "jpg", "jpeg", "gif", "tiff", "tif"]
-    )
+    st.header("1. Upload")
+    f = st.file_uploader("Image", type=["png", "jpg", "jpeg", "gif", "tif", "tiff"])
+    if f:
+        st.session_state.img = Image.open(f).convert("RGB")
 
-    if uploaded_file:
-        image = Image.open(uploaded_file).convert("RGB")
-        st.session_state.image = image
-        st.image(image, caption="Uploaded image", use_container_width=True)
+    st.header("2. Labels")
+    st.session_state.xlab = st.text_input("X label", st.session_state.xlab)
+    st.session_state.ylab = st.text_input("Y label", st.session_state.ylab)
 
-    st.divider()
-    st.header("2. Axis Labels")
-    st.session_state.x_label = st.text_input("X-axis label", value="x")
-    st.session_state.y_label = st.text_input("Y-axis label", value="y")
-
-    st.divider()
     st.header("3. Calibration")
-    col1, col2 = st.columns(2)
-    with col1:
-        st.session_state.calibration["x_log"] = st.checkbox("X is logarithmic")
-    with col2:
-        st.session_state.calibration["y_log"] = st.checkbox("Y is logarithmic")
-
-    st.session_state.calibration["x_value"] = st.number_input(
-        "X-axis value at the X-point you will click", value=1.0, format="%.6g"
-    )
-    st.session_state.calibration["y_value"] = st.number_input(
-        "Y-axis value at the Y-point you will click", value=1.0, format="%.6g"
-    )
+    c1, c2 = st.columns(2)
+    st.session_state.cal["xlog"] = c1.checkbox("X log", st.session_state.cal["xlog"])
+    st.session_state.cal["ylog"] = c2.checkbox("Y log", st.session_state.cal["ylog"])
+    st.session_state.cal["xval"] = st.number_input("X value at X-point", value=float(st.session_state.cal["xval"]))
+    st.session_state.cal["yval"] = st.number_input("Y value at Y-point", value=float(st.session_state.cal["yval"]))
 
     if st.button("Reset Calibration"):
-        st.session_state.calibration["origin"] = None
-        st.session_state.calibration["x_point"] = None
-        st.session_state.calibration["y_point"] = None
-        st.session_state.cal_step = 0
+        st.session_state.cal["origin"] = None
+        st.session_state.cal["xpt"] = None
+        st.session_state.cal["ypt"] = None
+        st.session_state.step = 0
         st.session_state.mode = "calibrate"
+        st.session_state.canvas_key += 1
         st.rerun()
 
-    st.divider()
     st.header("4. Datasets")
+
     new_name = st.text_input("New dataset name")
-    if st.button("Add Dataset") and new_name:
-        if new_name not in st.session_state.datasets:
-            idx = len(st.session_state.datasets)
-            st.session_state.datasets[new_name] = {
-                "points": [],
-                "color": get_next_color(idx)
-            }
-            st.session_state.current_dataset = new_name
-            st.success(f"Added dataset: {new_name}")
+    if st.button("Add dataset") and new_name.strip():
+        n = new_name.strip()
+        if n not in st.session_state.datasets:
+            st.session_state.datasets[n] = []
+            st.session_state.colors[n] = next_color(len(st.session_state.datasets))
+            st.session_state.current = n
             st.rerun()
 
     if st.session_state.datasets:
-        st.session_state.current_dataset = st.selectbox(
-            "Active dataset",
-            list(st.session_state.datasets.keys()),
-            index=list(st.session_state.datasets.keys()).index(st.session_state.current_dataset)
-            if st.session_state.current_dataset in st.session_state.datasets else 0
-        )
+        opts = list(st.session_state.datasets.keys())
+        cur = st.session_state.current if st.session_state.current in opts else opts[0]
+        st.session_state.current = st.selectbox("Active dataset", opts, index=opts.index(cur))
 
-        if st.button("Delete Current Dataset"):
-            del st.session_state.datasets[st.session_state.current_dataset]
-            st.session_state.current_dataset = next(iter(st.session_state.datasets), None)
-            st.rerun()
-
-        if st.button("Undo Last Point") and st.session_state.current_dataset:
-            pts = st.session_state.datasets[st.session_state.current_dataset]["points"]
+        # Simple buttons, no columns
+        if st.button("Undo last point"):
+            pts = st.session_state.datasets.get(st.session_state.current, [])
             if pts:
                 pts.pop()
+                st.session_state.canvas_key += 1
                 st.rerun()
 
-# ----------------------------
-# Main Area
-# ----------------------------
-if "image" not in st.session_state:
-    st.info("← Upload an image in the sidebar to begin")
+        if st.button("Delete dataset"):
+            name = st.session_state.current
+            st.session_state.datasets.pop(name, None)
+            st.session_state.colors.pop(name, None)
+            st.session_state.current = next(iter(st.session_state.datasets), None)
+            st.session_state.canvas_key += 1
+            st.rerun()
+
+    st.header("Zoom")
+    zoom = st.slider("Image zoom", 0.5, 2.0, 1.0, 0.1)
+# ---------- Main ----------
+if st.session_state.img is None:
+    st.info("Upload an image to start")
     st.stop()
 
-image = st.session_state.image
-img_width, img_height = image.size
+# Draw points on a copy of the image
+display_img = st.session_state.img.copy()
+draw = ImageDraw.Draw(display_img)
 
-# Status messages
+# Calibration points
+if st.session_state.cal["origin"]:
+    ox, oy = st.session_state.cal["origin"]
+    draw.ellipse((ox-7, oy-7, ox+7, oy+7), fill="lime")
+if st.session_state.cal["xpt"]:
+    xx, xy = st.session_state.cal["xpt"]
+    draw.ellipse((xx-7, xy-7, xx+7, xy+7), fill="cyan")
+if st.session_state.cal["ypt"]:
+    yx, yy = st.session_state.cal["ypt"]
+    draw.ellipse((yx-7, yy-7, yx+7, yy+7), fill="magenta")
+
+# Data points
+for name, pts in st.session_state.datasets.items():
+    color = st.session_state.colors.get(name, "#ff0000")
+    for p in pts:
+        px, py = p[0], p[1]
+        draw.ellipse((px-5, py-5, px+5, py+5), fill=color)
+
+# Status
 if st.session_state.mode == "calibrate":
-    steps = ["Click the **ORIGIN** (0,0)", "Click a known point on the **X-axis**", "Click a known point on the **Y-axis**"]
-    st.warning(f"Calibration step {st.session_state.cal_step + 1}/3: {steps[st.session_state.cal_step]}")
+    msgs = ["Click the ORIGIN", "Click a point on the X-axis", "Click a point on the Y-axis"]
+    st.warning(f"Calibration {st.session_state.step+1}/3 — {msgs[st.session_state.step]}")
 else:
-    st.success(f"Digitizing mode — Active dataset: **{st.session_state.current_dataset}**")
+    st.success(f"Digitizing — **{st.session_state.current}**")
 
-# Canvas for clicking
-canvas_result = st_canvas(
-    fill_color="rgba(255, 165, 0, 0.3)",
-    stroke_width=2,
-    stroke_color="#FF0000",
-    background_image=image,
+# Resize image for display if needed (keep aspect ratio)
+max_width = 1200
+max_height = 800
+img_w, img_h = st.session_state.img.size
+scale = min(max_width / img_w, max_height / img_h, 1.0) * zoom
+disp_w = int(img_w * scale)
+disp_h = int(img_h * scale)
+
+display_img = st.session_state.img.copy().resize((disp_w, disp_h))
+draw = ImageDraw.Draw(display_img)
+
+# Scale calibration points
+def scale_pt(pt):
+    if pt is None:
+        return None
+    return (pt[0] * scale, pt[1] * scale)
+
+# Draw calibration points (scaled)
+if st.session_state.cal["origin"]:
+    ox, oy = scale_pt(st.session_state.cal["origin"])
+    draw.ellipse((ox-7, oy-7, ox+7, oy+7), fill="lime")
+if st.session_state.cal["xpt"]:
+    xx, xy = scale_pt(st.session_state.cal["xpt"])
+    draw.ellipse((xx-7, xy-7, xx+7, xy+7), fill="cyan")
+if st.session_state.cal["ypt"]:
+    yx, yy = scale_pt(st.session_state.cal["ypt"])
+    draw.ellipse((yx-7, yy-7, yx+7, yy+7), fill="magenta")
+
+# Draw data points (scaled)
+for name, pts in st.session_state.datasets.items():
+    color = st.session_state.colors.get(name, "#ff0000")
+    for p in pts:
+        px, py = p[0] * scale, p[1] * scale
+        draw.ellipse((px-5, py-5, px+5, py+5), fill=color)
+
+# Canvas using the resized image
+canvas = st_canvas(
+    fill_color="rgba(0,0,0,0)",
+    stroke_width=1,
+    stroke_color="#ff0000",
+    background_image=display_img,
     update_streamlit=True,
-    height=min(700, img_height),
-    width=min(1000, img_width),
+    height=disp_h,
+    width=disp_w,
     drawing_mode="point",
-    point_display_radius=4,
-    key="canvas",
+    point_display_radius=3,
+    key=f"c_{st.session_state.canvas_key}",
 )
 
-# Process clicks
-if canvas_result.json_data is not None:
-    objects = canvas_result.json_data["objects"]
-    if objects:
-        last = objects[-1]
+# Process click — only accept a fresh single click
+if canvas.json_data and canvas.json_data.get("objects"):
+    objects = canvas.json_data["objects"]
+    
+    # Only process if the canvas has exactly 1 object (a brand-new click)
+    if len(objects) == 1:
+        last = objects[0]
         px = last["left"]
         py = last["top"]
 
+        # Convert canvas coordinates back to original image size
+        orig_px = px / scale
+        orig_py = py / scale
+
         if st.session_state.mode == "calibrate":
-            if st.session_state.cal_step == 0:
-                st.session_state.calibration["origin"] = (px, py)
-                st.session_state.cal_step = 1
-                st.rerun()
-            elif st.session_state.cal_step == 1:
-                st.session_state.calibration["x_point"] = (px, py)
-                st.session_state.cal_step = 2
-                st.rerun()
-            elif st.session_state.cal_step == 2:
-                st.session_state.calibration["y_point"] = (px, py)
+            if st.session_state.step == 0:
+                st.session_state.cal["origin"] = (orig_px, orig_py)
+                st.session_state.step = 1
+            elif st.session_state.step == 1:
+                st.session_state.cal["xpt"] = (orig_px, orig_py)
+                st.session_state.step = 2
+            elif st.session_state.step == 2:
+                st.session_state.cal["ypt"] = (orig_px, orig_py)
                 st.session_state.mode = "digitize"
-                st.session_state.cal_step = 0
-                st.success("Calibration complete! Now add datasets and click points.")
-                st.rerun()
+                st.session_state.step = 0
+            st.session_state.canvas_key += 1
+            st.rerun()
         else:
             # Digitize mode
-            if st.session_state.current_dataset is None:
-                st.error("Please create a dataset first")
-            else:
-                x_data, y_data = pixel_to_data(px, py, st.session_state.calibration, img_height)
-                st.session_state.datasets[st.session_state.current_dataset]["points"].append((x_data, y_data))
-                st.rerun()
+            if st.session_state.current:
+                x, y = to_data(orig_px, orig_py)
+                if x is not None:
+                    st.session_state.datasets[st.session_state.current].append((orig_px, orig_py, x, y))
+            st.session_state.canvas_key += 1
+            st.rerun()
 
-# Show current points
+# ---------- Inverse transform: data values → pixel coordinates ----------
+def data_to_pixel(x, y):
+    c = st.session_state.cal
+    if not (c["origin"] and c["xpt"] and c["ypt"]):
+        return 100, 100
+    
+    ox, oy = c["origin"]
+    xx, xy = c["xpt"]
+    yx, yy = c["ypt"]
+    
+    dx = xx - ox
+    dy = yy - oy
+    if abs(dx) < 5 or abs(dy) < 5:
+        return 100, 100
+    
+    # Reverse the log if needed
+    x_val = x
+    y_val = y
+    if c["xlog"] and x > 0:
+        x_val = np.log10(x)
+    if c["ylog"] and y > 0:
+        y_val = np.log10(y)
+    
+    # Relative position
+    rx = x_val / c["xval"] if c["xval"] != 0 else 0
+    ry = y_val / c["yval"] if c["yval"] != 0 else 0
+    
+    px = ox + rx * dx
+    py = oy + ry * dy
+    return px, py
+
+# ---------- Editable table ----------
 st.subheader("Digitized Points")
-if st.session_state.datasets:
-    for name, data in st.session_state.datasets.items():
-        st.markdown(f"**{name}** (color: {data['color']}) — {len(data['points'])} points")
-        if data["points"]:
-            df = pd.DataFrame(data["points"], columns=[st.session_state.x_label, st.session_state.y_label])
-            st.dataframe(df, use_container_width=True)
 
-# CSV Download
-csv_data = create_csv()
+if st.session_state.datasets and st.session_state.current:
+    name = st.session_state.current
+    pts = st.session_state.datasets[name]
+
+    if pts:
+        df = pd.DataFrame(
+            [(p[2], p[3]) for p in pts],
+            columns=[st.session_state.xlab, st.session_state.ylab]
+        )
+
+        edited_df = st.data_editor(
+            df,
+            use_container_width=True,
+            num_rows="dynamic",
+            key=f"editor_{name}"
+        )
+
+        # Check if anything changed
+        if len(edited_df) != len(df) or not edited_df.equals(df):
+            new_pts = []
+            for _, row in edited_df.iterrows():
+                x_new = float(row.iloc[0])
+                y_new = float(row.iloc[1])
+                px, py = data_to_pixel(x_new, y_new)
+                new_pts.append((px, py, x_new, y_new))
+            st.session_state.datasets[name] = new_pts
+            st.session_state.canvas_key += 1
+            st.rerun()
+    else:
+        st.caption("No points yet")
+else:
+    st.caption("Create a dataset first")
+
+# Download
+csv_data = make_csv()
 if csv_data:
-    st.download_button(
-        label="⬇️ Download CSV",
-        data=csv_data,
-        file_name="digitized_data.csv",
-        mime="text/csv"
-    )
+    st.download_button("Download CSV", csv_data, "digitized_data.csv", "text/csv")
