@@ -307,10 +307,14 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "streamlit" },
+    { name = "streamlit-drawable-canvas" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "streamlit", specifier = ">=1.67.0" }]
+requires-dist = [
+    { name = "streamlit", specifier = ">=1.67.0" },
+    { name = "streamlit-drawable-canvas", specifier = ">=0.13.0" },
+]
 
 [[package]]
 name = "narwhals"
@@ -694,6 +698,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/38/47/ea7596bda2d303370b6129688e09a44e5faa64e5b9d86cba4d89ae60a16f/streamlit-1.67.0.tar.gz", hash = "sha256:58159dae1199212250bfa5fbba0740996129003266c2c37d465151ef76c48f3b", size = 10672027, upload-time = "2026-11-05T19:53:54.821Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/58/c4/59f60e52e8f679488bf0caecbe3a8469af1d3d72c352bb0f306915a3e667/streamlit-1.67.0-py3-none-any.whl", hash = "sha256:f29da87c443bfbdfc52738616e3d65745d438e718da8faf69e2be0da1e52ce64", size = 11235773, upload-time = "2026-11-05T19:53:51.688Z" },
+]
+
+[[package]]
+name = "streamlit-drawable-canvas"
+version = "0.13.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "streamlit" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d3/04/57c835ba28a67f6f1dbd4c78d58dc333606ee2b958044bb554b73c0c7e23/streamlit_drawable_canvas-0.13.0.tar.gz", hash = "sha256:9e65b8abfc8b1fdd541425ac8ff24d320d5067b8646f58bb29e199188fbff3e8", size = 130970, upload-time = "2026-09-04T23:02:25.249Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6f/40/0aff91c8f853dcb0ff75a6d46c37c67855162f42b59cc8492ad2c387e574/streamlit_drawable_canvas-0.13.0-py3-none-any.whl", hash = "sha256:3120cb0be0b499a456eed18a987b07a73e74952fd5911bd4cde04ceb96ed41b6", size = 125646, upload-time = "2026-09-04T23:02:24.047Z" },
 ]
 
 [[package]]
