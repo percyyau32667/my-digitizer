@@ -5,8 +5,8 @@ from PIL import Image, ImageDraw
 from streamlit_drawable_canvas import st_canvas
 import colorsys
 
-st.set_page_config(page_title="NE111 Plot Digitizer", layout="wide")
-st.title("NE111 Plot Digitizer")
+st.set_page_config(page_title="Image Plot Digitizer", layout="wide")
+st.title("Image Plot Digitizer")
 
 # ---------- Session State ----------
 if "datasets" not in st.session_state:
@@ -146,7 +146,7 @@ with st.sidebar:
             st.rerun()
 
     st.header("Zoom & Pan")
-    zoom = st.slider("Zoom level", 0.5, 5.0, 1.0, 0.01)
+    zoom = st.slider("Zoom level", 0.01, 5.0, 1.0, 0.01)
     pan_x = st.slider("Pan X", 0.0, 1.0, 0.0, 0.01)
     pan_y = st.slider("Pan Y", 0.0, 1.0, 0.0, 0.01)
 
